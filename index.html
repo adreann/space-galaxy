@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Space Galaxy</title>
+    <meta
+      name="description"
+      content="Interactive 3D solar system inside a spiral galaxy, built with Three.js."
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='9' fill='%23ffb300'/%3E%3Cellipse cx='16' cy='16' rx='15' ry='5' fill='none' stroke='%236f86c7' stroke-width='2'/%3E%3C/svg%3E"
+    />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+      }
+      body {
+        color: #cfd8ff;
+        font: 0.95vw/1.5 system-ui, sans-serif;
+      }
+      canvas {
+        display: block;
+      }
+      p {
+        margin: 0;
+      }
+      #hud {
+        position: fixed;
+        left: 1.2vw;
+        bottom: 1.2vw;
+        opacity: 0.75;
+        pointer-events: none;
+        text-shadow: 0 0 0.4vw #000;
+      }
+      #label {
+        position: fixed;
+        pointer-events: none;
+        color: #fff;
+        font-weight: 600;
+        padding: 0.2vw 0.6vw;
+        border-radius: 0.3vw;
+        background: rgba(20, 30, 60, 0.7);
+        border: 0.07vw solid rgba(150, 180, 255, 0.4);
+        transform: translate(-50%, -150%);
+        display: none;
+        white-space: nowrap;
+      }
+      /* Loading / error overlay */
+      #status {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1vw;
+        background: #000;
+        text-align: center;
+        transition: opacity 0.6s;
+      }
+      #status.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #status {
+          transition: none;
+        }
+      }
+      #status progress {
+        width: 18vw;
+        height: 0.4vw;
+        accent-color: #ffb300;
+      }
+      #status.error progress {
+        display: none;
+      }
+      #status.error p {
+        color: #ff8a80;
+        max-width: 40vw;
+      }
+      @media (max-width: 1100px) {
+        body {
+          font-size: 1.4vw;
+        }
+      }
+      @media (max-width: 768px) {
+        body {
+          font-size: 3.6vw;
+        }
+        #hud {
+          left: 4vw;
+          bottom: 4vw;
+          right: 4vw;
+        }
+        #label {
+          padding: 0.8vw 2vw;
+          border-radius: 1vw;
+          border-width: 0.25vw;
+        }
+        #status {
+          gap: 4vw;
+        }
+        #status progress {
+          width: 60vw;
+          height: 1.5vw;
+        }
+        #status.error p {
+          max-width: 85vw;
+        }
+      }
+    </style>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <main>
+      <div id="label" role="status" aria-live="polite"></div>
+      <p id="hud">
+        Drag to orbit · Scroll or pinch to zoom · Hover or tap a planet to see
+        its name
+      </p>
+      <section id="status" aria-live="polite">
+        <progress id="progress" max="1" value="0"></progress>
+        <p id="status-text">Loading the solar system…</p>
+      </section>
+    </main>
+
+    <!-- Shown if the Three.js module below can't load (offline, blocked CDN) -->
+    <script>
+      setTimeout(() => {
+        if (!window.__galaxyStarted) {
+          const s = document.getElementById("status");
+          s.classList.add("error");
+          document.getElementById("status-text").textContent =
+            "Could not load Three.js. Check your internet connection and refresh the page.";
+        }
+      }, 15000);
+    </script>
+
+    <script type="module">
+      import * as THREE from "three";
+      import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+      window.__galaxyStarted = true;
+      const statusEl = document.getElementById("status");
+      const statusText = document.getElementById("status-text");
+      const progressEl = document.getElementById("progress");
+
+      function showError(message) {
+        statusEl.classList.remove("hidden");
+        statusEl.classList.add("error");
+        statusText.textContent = message;
+      }
+
+      // ---------- Renderer / scene / camera ----------
+      let renderer;
+      try {
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+      } catch {
+        showError(
+          "Your browser or device doesn't support WebGL, which this 3D scene needs.",
+        );
+        throw new Error("WebGL not available");
+      }
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(
+        55,
+        innerWidth / innerHeight,
+        0.1,
+        5000,
+      );
+      // Start far enough back that every orbit fits the screen width (matters on portrait phones)
+      const halfWidthFov = Math.atan(
+        Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect,
+      );
+      const startDistance = Math.max(170, 135 / Math.tan(halfWidthFov));
+      camera.position.set(0, 0.42, 0.9).normalize().multiplyScalar(startDistance);
+
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.minDistance = 20;
+      controls.maxDistance = 900;
+
+      function glowTexture(inner, outer) {
+        const c = document.createElement("canvas");
+        c.width = c.height = 256;
+        const g = c.getContext("2d");
+        const grd = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+        grd.addColorStop(0, inner);
+        grd.addColorStop(0.25, outer);
+        grd.addColorStop(1, "rgba(0,0,0,0)");
+        g.fillStyle = grd;
+        g.fillRect(0, 0, 256, 256);
+        return new THREE.CanvasTexture(c);
+      }
+
+      // ---------- Texture loading (with progress + error state) ----------
+      const loadingManager = new THREE.LoadingManager();
+      const failed = [];
+      loadingManager.onProgress = (_url, loaded, total) => {
+        progressEl.value = loaded / total;
+      };
+      loadingManager.onError = (url) => failed.push(url.split("/").pop());
+      loadingManager.onLoad = () => {
+        if (failed.length) {
+          showError(
+            `Could not load ${failed.join(", ")}. If you opened this file by double-clicking it, run it through a local server instead.`,
+          );
+        } else {
+          statusEl.classList.add("hidden");
+        }
+      };
+
+      const textureLoader = new THREE.TextureLoader(loadingManager);
+      function imageTexture(file) {
+        const tex = textureLoader.load(`textures/${file}`);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        return tex;
+      }
+
+      // ---------- Sun (SphereGeometry) ----------
+      const sun = new THREE.Mesh(
+        new THREE.SphereGeometry(10, 64, 32),
+        new THREE.MeshBasicMaterial({ map: imageTexture("2k_sun.jpg") }),
+      );
+      sun.name = "Sun";
+      scene.add(sun);
+
+      const sunGlow = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: glowTexture("rgba(255,240,180,1)", "rgba(255,140,30,0.45)"),
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      );
+      sunGlow.scale.set(70, 70, 1);
+      scene.add(sunGlow);
+
+      scene.add(new THREE.PointLight(0xfff2dd, 3, 0, 0));
+      scene.add(new THREE.AmbientLight(0x404060, 0.35));
+
+      // ---------- Planets (SphereGeometry) ----------
+      const planetDefs = [
+        {
+          name: "Mercury",
+          r: 1.2,
+          dist: 18,
+          speed: 1.6,
+          texture: "2k_mercury.jpg",
+        },
+        {
+          name: "Venus",
+          r: 2.2,
+          dist: 26,
+          speed: 1.2,
+          texture: "2k_venus_surface.jpg",
+        },
+        {
+          name: "Earth",
+          r: 2.4,
+          dist: 35,
+          speed: 1.0,
+          texture: "2k_earth_daymap.jpg",
+          moon: true,
+        },
+        { name: "Mars", r: 1.7, dist: 45, speed: 0.8, texture: "2k_mars.jpg" },
+        {
+          name: "Jupiter",
+          r: 6.0,
+          dist: 65,
+          speed: 0.45,
+          texture: "2k_jupiter.jpg",
+        },
+        {
+          name: "Saturn",
+          r: 5.0,
+          dist: 88,
+          speed: 0.33,
+          texture: "2k_saturn.jpg",
+          ring: true,
+        },
+        {
+          name: "Uranus",
+          r: 3.4,
+          dist: 108,
+          speed: 0.23,
+          texture: "2k_uranus.jpg",
+        },
+        {
+          name: "Neptune",
+          r: 3.3,
+          dist: 124,
+          speed: 0.18,
+          texture: "2k_neptune.jpg",
+        },
+      ];
+
+      const planets = [];
+      for (const def of planetDefs) {
+        const pivot = new THREE.Object3D();
+        pivot.rotation.y = Math.random() * Math.PI * 2;
+        scene.add(pivot);
+
+        const mesh = new THREE.Mesh(
+          new THREE.SphereGeometry(def.r, 48, 24),
+          new THREE.MeshStandardMaterial({
+            map: imageTexture(def.texture),
+            roughness: 0.9,
+            metalness: 0,
+          }),
+        );
+        mesh.position.x = def.dist;
+        mesh.rotation.z = THREE.MathUtils.degToRad(Math.random() * 25);
+        mesh.name = def.name;
+        pivot.add(mesh);
+
+        if (def.ring) {
+          const inner = def.r * 1.4;
+          const outer = def.r * 2.4;
+          const ringGeo = new THREE.RingGeometry(inner, outer, 128);
+          // Map the ring image from the inner edge (u=0) to the outer edge (u=1)
+          const pos = ringGeo.attributes.position;
+          const uv = ringGeo.attributes.uv;
+          const v = new THREE.Vector3();
+          for (let i = 0; i < pos.count; i++) {
+            v.fromBufferAttribute(pos, i);
+            uv.setXY(i, (v.length() - inner) / (outer - inner), 0.5);
+          }
+          const ring = new THREE.Mesh(
+            ringGeo,
+            new THREE.MeshBasicMaterial({
+              map: imageTexture("2k_saturn_ring_alpha.png"),
+              side: THREE.DoubleSide,
+              transparent: true,
+              depthWrite: false,
+            }),
+          );
+          ring.rotation.x = -Math.PI / 2.4;
+          mesh.add(ring);
+        }
+
+        let moonPivot = null;
+        if (def.moon) {
+          moonPivot = new THREE.Object3D();
+          mesh.add(moonPivot);
+          const moon = new THREE.Mesh(
+            new THREE.SphereGeometry(0.6, 24, 12),
+            new THREE.MeshStandardMaterial({
+              map: imageTexture("2k_moon.jpg"),
+              roughness: 1,
+            }),
+          );
+          moon.position.x = 4.5;
+          moon.name = "Moon";
+          moonPivot.add(moon);
+        }
+
+        // Orbit path
+        const orbit = new THREE.Mesh(
+          new THREE.RingGeometry(def.dist - 0.06, def.dist + 0.06, 180),
+          new THREE.MeshBasicMaterial({
+            color: 0x6f86c7,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.25,
+          }),
+        );
+        orbit.rotation.x = -Math.PI / 2;
+        scene.add(orbit);
+
+        planets.push({ def, pivot, mesh, moonPivot });
+      }
+
+      // ---------- Spiral galaxy (particles) ----------
+      function makeGalaxy() {
+        const count = 60000,
+          arms = 4,
+          radius = 900,
+          spin = 1.1,
+          randomness = 0.35;
+        const positions = new Float32Array(count * 3);
+        const colors = new Float32Array(count * 3);
+        const inside = new THREE.Color("#ffd7a8");
+        const outside = new THREE.Color("#5a6cff");
+        for (let i = 0; i < count; i++) {
+          const r = Math.pow(Math.random(), 1.6) * radius + 160;
+          const branch = ((i % arms) / arms) * Math.PI * 2;
+          const angle = branch + (r / radius) * spin * Math.PI * 2;
+          const rnd = () =>
+            Math.pow(Math.random(), 3) *
+            (Math.random() < 0.5 ? 1 : -1) *
+            randomness *
+            r;
+          positions[i * 3] = Math.cos(angle) * r + rnd();
+          positions[i * 3 + 1] = rnd() * 0.25 - 120;
+          positions[i * 3 + 2] = Math.sin(angle) * r + rnd();
+          const col = inside.clone().lerp(outside, (r - 160) / radius);
+          colors.set([col.r, col.g, col.b], i * 3);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+        geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+        return new THREE.Points(
+          geo,
+          new THREE.PointsMaterial({
+            size: 2.2,
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.85,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            sizeAttenuation: true,
+            map: glowTexture("rgba(255,255,255,1)", "rgba(255,255,255,0.3)"),
+          }),
+        );
+      }
+      const galaxy = makeGalaxy();
+      galaxy.rotation.x = 0.35;
+      scene.add(galaxy);
+
+      // Background star sphere
+      {
+        const n = 8000,
+          pos = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          const v = new THREE.Vector3()
+            .randomDirection()
+            .multiplyScalar(1800 + Math.random() * 800);
+          pos.set([v.x, v.y, v.z], i * 3);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+        scene.add(
+          new THREE.Points(
+            geo,
+            new THREE.PointsMaterial({
+              color: 0xffffff,
+              size: 2,
+              sizeAttenuation: false,
+            }),
+          ),
+        );
+      }
+
+      // ---------- Hover labels ----------
+      const raycaster = new THREE.Raycaster();
+      const mouse = new THREE.Vector2(9, 9);
+      const label = document.getElementById("label");
+      const pickables = [sun, ...planets.map((p) => p.mesh)];
+      function trackPointer(e) {
+        mouse.set(
+          (e.clientX / innerWidth) * 2 - 1,
+          -(e.clientY / innerHeight) * 2 + 1,
+        );
+        label.style.left = `${(e.clientX / innerWidth) * 100}vw`;
+        label.style.top = `${(e.clientY / innerWidth) * 100}vw`;
+      }
+      addEventListener("pointermove", trackPointer);
+      addEventListener("pointerdown", trackPointer); // taps on touch screens
+
+      // ---------- Loop ----------
+      const clock = new THREE.Clock();
+      function animate() {
+        const dt = clock.getDelta();
+        sun.rotation.y += dt * 0.1;
+        for (const p of planets) {
+          p.pivot.rotation.y += dt * p.def.speed * 0.25;
+          p.mesh.rotation.y += dt * 0.8;
+          if (p.moonPivot) p.moonPivot.rotation.y += dt * 2;
+        }
+        galaxy.rotation.y += dt * 0.01;
+
+        raycaster.setFromCamera(mouse, camera);
+        const hit = raycaster.intersectObjects(pickables, false)[0];
+        if (hit) {
+          label.textContent = hit.object.name;
+          label.style.display = "block";
+        } else label.style.display = "none";
+
+        controls.update();
+        renderer.render(scene, camera);
+        requestAnimationFrame(animate);
+      }
+      animate();
+
+      addEventListener("resize", () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
+      });
+    </script>
+  </body>
+</html>
